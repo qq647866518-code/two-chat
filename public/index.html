@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>两个陌生人 · Two Strangers</title>
+<style>
+:root{--bg:#f6f4ef;--fg:#1d1c1a;--card:#fff;--mute:#77736b;--accent:#3d5afe}
+@media(prefers-color-scheme:dark){:root{--bg:#141413;--fg:#eceae4;--card:#232321;--mute:#98948b}}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--fg);height:100dvh;display:flex;flex-direction:column;max-width:640px;margin:auto;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
+header{display:flex;justify-content:space-between;align-items:center;padding:12px 0}
+h1{font-size:18px}small{color:var(--mute)}
+button{font:inherit;border:0;border-radius:20px;padding:8px 16px;background:var(--card);color:var(--fg);cursor:pointer}
+button.main{background:var(--accent);color:#fff}button:disabled{opacity:.4}
+#gate{margin:auto;text-align:center;display:grid;gap:16px;justify-items:center}
+#chat{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.m{padding:8px 12px;border-radius:16px;max-width:80%;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);align-self:flex-start}
+.m.me{background:var(--accent);color:#fff;align-self:flex-end}
+.sys{align-self:center;color:var(--mute);font-size:13px;text-align:center}
+#typing{height:20px;font-size:13px;color:var(--mute)}
+form,.bar{display:flex;gap:8px}
+input{flex:1;min-width:0;font:inherit;border:0;border-radius:20px;padding:8px 16px;background:var(--card);color:var(--fg)}
+.bar{justify-content:space-between;padding-bottom:10px}
+footer{font-size:12px;color:var(--mute);text-align:center;padding:6px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1 data-t="title"></h1><small id="online"></small></div>
+  <button id="lang"></button>
+</header>
+<section id="gate">
+  <p data-t="intro"></p>
+  <p><small data-t="rules"></small></p>
+  <button class="main" id="start" data-t="start"></button>
+</section>
+<section id="chat" hidden>
+  <div id="log" aria-live="polite"></div>
+  <div id="typing"></div>
+  <form id="form">
+    <input id="text" maxlength="500" autocomplete="off">
+    <button class="main" id="send" data-t="send"></button>
+  </form>
+  <div class="bar">
+    <button id="next" data-t="next"></button>
+    <button id="stop" data-t="stop"></button>
+    <button id="report" data-t="report"></button>
+  </div>
+</section>
+<footer data-t="privacy"></footer>
+<script>
+const T = {
+ zh:{title:"两个陌生人",intro:"和一位随机陌生人聊天。仅限文字，无需注册。",rules:"仅限 18 岁以上。请友善交流，不要透露个人信息，不要点击陌生链接。",start:"我已满 18 岁，开始聊天",send:"发送",next:"换一个",stop:"结束",report:"举报",ph:"说点什么…",online:n=>n+" 人在线",typing:"对方正在输入…",waiting:"正在寻找陌生人…",matched:"已连接，打个招呼吧",left:"对方离开了",stopped:"聊天已结束",reported:"已举报，本次连接中不会再匹配到此人",banned:"你因多次被举报，暂时无法使用",crowded:"同一网络的连接太多",slow:"发得太快了，稍等一下",off:"连接已断开，点“换一个”重连",confirm:"确定举报并断开吗？",privacy:"聊天内容仅转发、不保存。为防滥用，举报时会保存经过哈希处理的 IP。"},
+ en:{title:"Two Strangers",intro:"Chat with a random stranger. Text only, no sign-up.",rules:"18+ only. Be kind, share no personal details, and don't open unknown links.",start:"I'm 18+, start chatting",send:"Send",next:"Next",stop:"Stop",report:"Report",ph:"Say something…",online:n=>n+" online",typing:"Stranger is typing…",waiting:"Looking for a stranger…",matched:"Connected. Say hi!",left:"Stranger left",stopped:"Chat ended",reported:"Reported. You won't be matched again during this connection",banned:"You've been temporarily blocked after multiple reports",crowded:"Too many connections from your network",slow:"Too fast, wait a moment",off:"Disconnected. Tap Next to reconnect",confirm:"Report and disconnect?",privacy:"Messages are relayed, not saved. To prevent abuse, reports store a hashed IP."}
+};
+const $ = id => document.getElementById(id);
+const store = (k,v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k,v) } catch {} };
+let lang = store("lang") || (navigator.language.startsWith("zh") ? "zh" : "en");
+let ws, paired = false, online = null, typingTimer, lastTyping = 0, blocked = false;
+const cid = store("cid") || Math.random().toString(36).slice(2) + Date.now().toString(36);
+store("cid", cid);
+
+function render(){
+  const t = T[lang];
+  document.documentElement.lang = lang; document.title = t.title;
+  document.querySelectorAll("[data-t]").forEach(e => e.textContent = t[e.dataset.t]);
+  document.querySelectorAll("[data-sys]").forEach(e => e.textContent = t[e.dataset.sys]);
+  $("lang").textContent = lang === "zh" ? "English" : "中文";
+  $("text").placeholder = t.ph;
+  $("online").textContent = online === null ? "" : t.online(online);
+  if ($("typing").textContent) $("typing").textContent = t.typing;
+}
+function add(cls, text, key){
+  const d = document.createElement("div");
+  d.className = cls;
+  if (key) d.dataset.sys = key;
+  d.textContent = key ? T[lang][key] : text;
+  $("log").append(d); $("log").scrollTop = $("log").scrollHeight;
+}
+const sys = key => add("sys", "", key);
+function setPaired(v){
+  paired = v;
+  $("send").disabled = $("report").disabled = !v;
+  $("typing").textContent = "";
+}
+const out = o => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+function find(){
+  if (blocked) return;
+  $("log").textContent = ""; setPaired(false);
+  if (ws && ws.readyState === 1) return out({type:"find",cid});
+  if (ws && ws.readyState === 0) return;
+  const sock = ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  sock.onopen = () => out({type:"find",cid});
+  sock.onclose = () => { setPaired(false); online = null; render(); if (!blocked) sys("off"); };
+  sock.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === "online") { online = m.n; render(); }
+    else if (m.type === "msg") { $("typing").textContent = ""; add("m", m.text); }
+    else if (m.type === "sent") add("m me", m.text);
+    else if (m.type === "typing") {
+      $("typing").textContent = T[lang].typing;
+      clearTimeout(typingTimer); typingTimer = setTimeout(() => $("typing").textContent = "", 2000);
+    }
+    else if (m.type === "slow") { sys("slow"); $("text").value = $("text").value || m.text; }
+    else {
+      if (m.type === "banned" || m.type === "crowded") blocked = true;
+      if (m.type !== "waiting") setPaired(m.type === "matched");
+      if (m.type === "matched") $("log").textContent = "";
+      sys(m.type);
+    }
+  };
+}
+$("lang").onclick = () => { lang = lang === "zh" ? "en" : "zh"; store("lang", lang); render(); };
+$("start").onclick = () => { $("gate").hidden = true; $("chat").hidden = false; find(); };
+$("next").onclick = find;
+$("stop").onclick = () => { out({type:"stop"}); setPaired(false); sys("stopped"); };
+$("report").onclick = () => { if (confirm(T[lang].confirm)) out({type:"report"}); };
+$("form").onsubmit = e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!paired || !text) return;
+  out({type:"msg",text}); $("text").value = "";
+};
+$("text").oninput = () => { if (paired && Date.now() - lastTyping > 1000) { lastTyping = Date.now(); out({type:"typing"}); } };
+setPaired(false); render();
+</script>
+</body>
+</html>
